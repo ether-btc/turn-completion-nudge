@@ -69,10 +69,6 @@ def _is_nonneg_int_not_bool(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-def _is_pos_int_not_bool(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and value > 0
-
-
 def _default_buckets() -> dict[str, int]:
     return {
         "skipped": 0,
@@ -570,6 +566,23 @@ def _parse_strict_bool(value: Any, default: bool) -> bool:
     return bool(value) if value is not None else default
 
 
+def _warn_fallback(field: str, value: Any, default: Any) -> None:
+    logger.warning(
+        "turn-completion-nudge: invalid %s %r; using default %s", field, value, default
+    )
+
+
+def _parse_positive_int_str(value: str) -> int | None:
+    """Strict decimal string -> int, else None (ASCII digits only, no sign, no spaces)."""
+    text = value.strip()
+    if not (text.isascii() and text.isdigit()):
+        return None
+    try:
+        return int(text)
+    except (ValueError, OverflowError):
+        return None
+
+
 def _validate_threshold(value: Any) -> float:
     """Accept only finite numeric threshold in [0,1]; reject bool/NaN/out-of-range.
 
@@ -579,27 +592,15 @@ def _validate_threshold(value: Any) -> float:
     hook's outer exception handler.
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        logger.warning(
-            "turn-completion-nudge: invalid threshold %r; using default %s",
-            value,
-            _DEFAULT_THRESHOLD,
-        )
+        _warn_fallback("threshold", value, _DEFAULT_THRESHOLD)
         return _DEFAULT_THRESHOLD
     try:
         threshold = float(value)
     except (OverflowError, TypeError, ValueError):
-        logger.warning(
-            "turn-completion-nudge: invalid threshold %r; using default %s",
-            value,
-            _DEFAULT_THRESHOLD,
-        )
+        _warn_fallback("threshold", value, _DEFAULT_THRESHOLD)
         return _DEFAULT_THRESHOLD
     if not (threshold == threshold and threshold >= 0.0 and threshold <= 1.0):  # NaN/inf/range
-        logger.warning(
-            "turn-completion-nudge: invalid threshold %r; using default %s",
-            value,
-            _DEFAULT_THRESHOLD,
-        )
+        _warn_fallback("threshold", value, _DEFAULT_THRESHOLD)
         return _DEFAULT_THRESHOLD
     return threshold
 
@@ -613,28 +614,13 @@ def _validate_timeout_s(value: Any) -> int:
     raise past this validator).
     """
     if isinstance(value, bool) or not isinstance(value, int):
-        # Accept integral numeric strings only if they are strict decimal forms.
-        if isinstance(value, str):
-            text = value.strip()
-            if text.isascii() and text.isdigit():
-                try:
-                    parsed = int(text)
-                except (ValueError, OverflowError):
-                    parsed = 0
-                if parsed > 0:
-                    return parsed
-        logger.warning(
-            "turn-completion-nudge: invalid timeout_s %r; using default %s",
-            value,
-            _DEFAULT_TIMEOUT_S,
-        )
+        parsed = _parse_positive_int_str(value) if isinstance(value, str) else None
+        if parsed is not None and parsed > 0:
+            return parsed
+        _warn_fallback("timeout_s", value, _DEFAULT_TIMEOUT_S)
         return _DEFAULT_TIMEOUT_S
     if value <= 0:
-        logger.warning(
-            "turn-completion-nudge: invalid timeout_s %r; using default %s",
-            value,
-            _DEFAULT_TIMEOUT_S,
-        )
+        _warn_fallback("timeout_s", value, _DEFAULT_TIMEOUT_S)
         return _DEFAULT_TIMEOUT_S
     return int(value)
 
