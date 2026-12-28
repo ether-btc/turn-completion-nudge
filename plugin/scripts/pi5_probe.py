@@ -41,6 +41,14 @@ NOUL_QUESTION = {
 }
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def _post_once(url, body, headers, timeout_s):
     """POST once; return (latency_s, parsed_payload_or_error_dict)."""
     req = urllib.request.Request(
@@ -48,7 +56,7 @@ def _post_once(url, body, headers, timeout_s):
     )
     start = time.monotonic()
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        with _OPENER.open(req, timeout=timeout_s) as resp:
             raw = resp.read()
         latency = time.monotonic() - start
         try:

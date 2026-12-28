@@ -741,6 +741,14 @@ class JevScoreError(Exception):
     """Raised when Jev/OpenRouter scoring fails (fail-open)."""
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def _build_state(user_request: str, final_message: str, tool_call_count: int, any_write_edit_bash: bool) -> str:
     """Sanitized, clipped scorer state (no secrets, no full transcripts)."""
     return (
@@ -776,7 +784,7 @@ def _post_json(url: str, body: dict[str, Any], headers: dict[str, str], timeout_
     )
     resp = None
     try:
-        resp = urllib.request.urlopen(req, timeout=timeout_s)
+        resp = _OPENER.open(req, timeout=timeout_s)
         raw = resp.read()
     except Exception as exc:  # noqa: BLE001 - fail-open
         raise JevScoreError(str(exc)) from exc

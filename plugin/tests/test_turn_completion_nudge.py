@@ -1,3 +1,4 @@
+import http.server
 import json
 import logging
 import os
@@ -15,6 +16,8 @@ from src.turn_completion_nudge import (
     TurnCompletionNudge,
     _amos_score,
     _jev_score,
+    _noul_body,
+    _post_json,
     any_write_edit_bash,
     check_metrics_invariant,
     clip_final_message,
@@ -184,7 +187,7 @@ def test_any_write_edit_bash_from_conversation_history():
 
 def test_jev_score_happy_path(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "secret")
-    with patch(f"{MODULE}.urllib.request.urlopen") as mock_urlopen:
+    with patch(f"{MODULE}._OPENER.open") as mock_urlopen:
         mock_urlopen.return_value = _mock_response({"answers": {"q1": {"noul": 0.42}}})
         result = _jev_score(
             user_request="do it",
@@ -199,7 +202,7 @@ def test_jev_score_happy_path(monkeypatch):
 
 def test_jev_score_uses_config_model_and_timeout(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "secret")
-    with patch(f"{MODULE}.urllib.request.urlopen") as mock_urlopen:
+    with patch(f"{MODULE}._OPENER.open") as mock_urlopen:
         mock_urlopen.return_value = _mock_response({"answers": {"q1": {"noul": 0.42}}})
         _jev_score(
             user_request="x",
@@ -218,21 +221,21 @@ def test_jev_score_uses_config_model_and_timeout(monkeypatch):
 
 def test_jev_score_clamp_high(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "secret")
-    with patch(f"{MODULE}.urllib.request.urlopen") as mock_urlopen:
+    with patch(f"{MODULE}._OPENER.open") as mock_urlopen:
         mock_urlopen.return_value = _mock_response({"answers": {"q1": {"noul": 1.7}}})
         assert _jev_score() == 1.0
 
 
 def test_jev_score_clamp_low(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "secret")
-    with patch(f"{MODULE}.urllib.request.urlopen") as mock_urlopen:
+    with patch(f"{MODULE}._OPENER.open") as mock_urlopen:
         mock_urlopen.return_value = _mock_response({"answers": {"q1": {"noul": -0.3}}})
         assert _jev_score() == 0.0
 
 
 def test_jev_score_bool_raises(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "secret")
-    with patch(f"{MODULE}.urllib.request.urlopen") as mock_urlopen:
+    with patch(f"{MODULE}._OPENER.open") as mock_urlopen:
         mock_urlopen.return_value = _mock_response({"answers": {"q1": {"noul": True}}})
         with pytest.raises(JevScoreError):
             _jev_score()
@@ -246,7 +249,7 @@ def test_jev_score_missing_api_key(monkeypatch):
 
 def test_jev_score_url_error(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "secret")
-    with patch(f"{MODULE}.urllib.request.urlopen") as mock_urlopen:
+    with patch(f"{MODULE}._OPENER.open") as mock_urlopen:
         mock_urlopen.side_effect = urllib.error.URLError("boom")
         with pytest.raises(JevScoreError):
             _jev_score()
@@ -254,7 +257,7 @@ def test_jev_score_url_error(monkeypatch):
 
 def test_jev_score_http_error(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "secret")
-    with patch(f"{MODULE}.urllib.request.urlopen") as mock_urlopen:
+    with patch(f"{MODULE}._OPENER.open") as mock_urlopen:
         mock_urlopen.side_effect = urllib.error.HTTPError(
             "http://x", 500, "err", None, None
         )
@@ -264,7 +267,7 @@ def test_jev_score_http_error(monkeypatch):
 
 def test_jev_score_bad_json(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "secret")
-    with patch(f"{MODULE}.urllib.request.urlopen") as mock_urlopen:
+    with patch(f"{MODULE}._OPENER.open") as mock_urlopen:
         resp = MagicMock()
         resp.read.return_value = b"not json"
         mock_urlopen.return_value = resp
@@ -274,7 +277,7 @@ def test_jev_score_bad_json(monkeypatch):
 
 def test_jev_score_missing_answers(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "secret")
-    with patch(f"{MODULE}.urllib.request.urlopen") as mock_urlopen:
+    with patch(f"{MODULE}._OPENER.open") as mock_urlopen:
         mock_urlopen.return_value = _mock_response({})
         with pytest.raises(JevScoreError):
             _jev_score()
@@ -282,7 +285,7 @@ def test_jev_score_missing_answers(monkeypatch):
 
 def test_jev_score_missing_q1(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "secret")
-    with patch(f"{MODULE}.urllib.request.urlopen") as mock_urlopen:
+    with patch(f"{MODULE}._OPENER.open") as mock_urlopen:
         mock_urlopen.return_value = _mock_response({"answers": {}})
         with pytest.raises(JevScoreError):
             _jev_score()
@@ -290,7 +293,7 @@ def test_jev_score_missing_q1(monkeypatch):
 
 def test_jev_score_missing_noul(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "secret")
-    with patch(f"{MODULE}.urllib.request.urlopen") as mock_urlopen:
+    with patch(f"{MODULE}._OPENER.open") as mock_urlopen:
         mock_urlopen.return_value = _mock_response({"answers": {"q1": {}}})
         with pytest.raises(JevScoreError):
             _jev_score()
@@ -300,7 +303,7 @@ def test_jev_score_missing_noul(monkeypatch):
 
 def test_amos_score_happy_path(monkeypatch):
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    with patch(f"{MODULE}.urllib.request.urlopen") as mock_urlopen:
+    with patch(f"{MODULE}._OPENER.open") as mock_urlopen:
         mock_urlopen.return_value = _mock_response({"answers": {"q1": {"noul": 0.66}}})
         score = _amos_score("req", "final", 0, False, "medium", 4)
         assert score == 0.66
@@ -311,7 +314,7 @@ def test_amos_score_happy_path(monkeypatch):
 
 
 def test_amos_score_failure(monkeypatch):
-    with patch(f"{MODULE}.urllib.request.urlopen") as mock_urlopen:
+    with patch(f"{MODULE}._OPENER.open") as mock_urlopen:
         mock_urlopen.side_effect = urllib.error.URLError("down")
         with pytest.raises(JevScoreError):
             _amos_score("req", "final", 0, False, "medium", 4)
@@ -520,7 +523,7 @@ def test_openrouter_score_logs_served_model(monkeypatch):
     import src.turn_completion_nudge as mod
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "secret")
-    with patch(f"{MODULE}.urllib.request.urlopen") as mock_urlopen:
+    with patch(f"{MODULE}._OPENER.open") as mock_urlopen:
         mock_urlopen.return_value = _mock_response({"answers": {"q1": {"noul": 0.42}}})
         score = mod._openrouter_score("req", "final", 0, False, "custom/model:free", 4)
         assert score == 0.42
@@ -807,7 +810,7 @@ def test_openrouter_real_key_no_warning_proceeds(monkeypatch, caplog):
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-liveabc123")
     mod._PLACEHOLDER_KEY_WARNED = False
     with caplog.at_level(logging.WARNING):
-        with patch(f"{MODULE}.urllib.request.urlopen") as mock_urlopen:
+        with patch(f"{MODULE}._OPENER.open") as mock_urlopen:
             mock_urlopen.return_value = _mock_response({"answers": {"q1": {"noul": 0.4}}})
             result = mod._openrouter_score("req", "final", 0, False, "m", 4)
     assert result == 0.4
@@ -1423,3 +1426,81 @@ def test_forced_out_of_order_concurrent_writes_final_persisted_matches_memory(tm
     for key in ("schema_version", "total_calls", "metric_events", "legacy_metric_events",
                 "buckets", "invariant_ok", "count_scope", "count_epoch", "snapshot_seq"):
         assert loaded[key] == snap[key]
+
+
+class _SilentHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
+
+class _ThreadingHTTPServer(http.server.ThreadingHTTPServer):
+    allow_reuse_address = True
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_post_json_never_follows_redirects(status, monkeypatch):
+    for name in (
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+
+    sink_requests = []
+
+    class SinkHandler(_SilentHandler):
+        def _answer(self):
+            sink_requests.append(self.command)
+            payload = json.dumps({"answers": {"q1": {"noul": 1.0}}}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        do_GET = _answer
+        do_POST = _answer
+
+    sink = _ThreadingHTTPServer(("127.0.0.1", 0), SinkHandler)
+    sink_port = sink.server_address[1]
+
+    class OriginHandler(_SilentHandler):
+        def do_POST(self):
+            self.send_response(status)
+            self.send_header(
+                "Location", f"http://127.0.0.1:{sink_port}/sink"
+            )
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    origin = _ThreadingHTTPServer(("127.0.0.1", 0), OriginHandler)
+    origin_port = origin.server_address[1]
+    servers = (origin, sink)
+    threads = [
+        threading.Thread(target=server.serve_forever, daemon=True)
+        for server in servers
+    ]
+    try:
+        for thread in threads:
+            thread.start()
+        with pytest.raises(JevScoreError):
+            _post_json(
+                f"http://127.0.0.1:{origin_port}/score",
+                _noul_body("x", "state"),
+                {
+                    "Authorization": "Bearer fake-test-key-not-real",
+                    "Content-Type": "application/json",
+                },
+                2,
+            )
+        assert sink_requests == []
+    finally:
+        for server in servers:
+            server.shutdown()
+            server.server_close()
+        for thread in threads:
+            thread.join(timeout=2)
