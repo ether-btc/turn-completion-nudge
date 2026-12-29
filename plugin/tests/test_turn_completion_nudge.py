@@ -822,7 +822,7 @@ def test_legacy_amos_config_keys_ignored_no_egress(monkeypatch):
         },
     )
     assert result is None
-    assert set(attempts) <= {"openrouter.ai"}
+    assert attempts == ["openrouter.ai"]
     assert mod._METRICS.snapshot()["buckets"]["lane_failed"] == 1
     assert injected == []
 
