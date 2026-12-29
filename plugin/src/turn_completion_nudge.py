@@ -35,9 +35,7 @@ _NUDGED_TURN_IDS = _MAX_NUDGED_TURN_IDS
 
 # Scorer lane endpoints and defaults.
 _OPENROUTER_URL = "https://openrouter.ai/api/alpha/decisions"
-_DEFAULT_AMOS_URL = "https://api.amos.scira.ai/v1/systemone"
 _DEFAULT_SCORER_MODEL = "respan/span-01-lite-20260925:free"
-_DEFAULT_AMOS_MODEL = "medium"
 _DEFAULT_THRESHOLD = 0.2
 _DEFAULT_TIMEOUT_S = 4
 
@@ -78,7 +76,6 @@ def _default_buckets() -> dict[str, int]:
         "error": 0,
         "dormant": 0,
         "lane_openrouter": 0,
-        "lane_amos": 0,
         "lane_failed": 0,
     }
 
@@ -626,7 +623,7 @@ def _validate_timeout_s(value: Any) -> int:
 
 
 def _read_lane_config(ctx: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
-    """Read the full lane config live (enabled, send_turn_text, models, threshold, timeout, amos fallback)."""
+    """Read the full lane config live (enabled, send_turn_text, model, threshold, timeout)."""
     enabled = _config_get(ctx, kwargs, "enabled", True)
     if enabled is None:
         enabled = True
@@ -636,18 +633,12 @@ def _read_lane_config(ctx: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
     scorer_model = _config_get(
         ctx, kwargs, "scorer_model", _DEFAULT_SCORER_MODEL
     )
-    amos_model = _config_get(ctx, kwargs, "amos_model", _DEFAULT_AMOS_MODEL)
-    amos_fallback = _config_get(ctx, kwargs, "amos_fallback", False)
-    amos_base_url = _config_get(ctx, kwargs, "amos_base_url", _DEFAULT_AMOS_URL)
     threshold = _validate_threshold(_config_get(ctx, kwargs, "threshold", _DEFAULT_THRESHOLD))
     timeout_s = _validate_timeout_s(_config_get(ctx, kwargs, "timeout_s", _DEFAULT_TIMEOUT_S))
     return {
         "enabled": _parse_strict_bool(enabled, True),
         "send_turn_text": _parse_strict_bool(send_turn_text, False),
         "scorer_model": str(scorer_model) if scorer_model is not None else _DEFAULT_SCORER_MODEL,
-        "amos_model": str(amos_model) if amos_model is not None else _DEFAULT_AMOS_MODEL,
-        "amos_fallback": _parse_strict_bool(amos_fallback, False),
-        "amos_base_url": str(amos_base_url) if amos_base_url is not None else _DEFAULT_AMOS_URL,
         "threshold": threshold,
         "timeout_s": timeout_s,
     }
@@ -845,20 +836,6 @@ def _openrouter_score(user_request: Any, final_message: Any, tool_call_count: An
     return score
 
 
-def _amos_score(user_request: Any, final_message: Any, tool_call_count: Any, any_write_edit_bash: Any, amos_model: str, timeout_s: int, amos_base_url: str = _DEFAULT_AMOS_URL) -> float:
-    global _SERVED_MODEL
-    state = _build_state(user_request, final_message, tool_call_count, any_write_edit_bash)
-    parsed = _post_json(
-        amos_base_url,
-        _noul_body(amos_model, state),
-        {"Content-Type": "application/json"},
-        timeout_s,
-    )
-    score = _extract_noul(parsed)
-    _SERVED_MODEL = _extract_served_model(parsed, amos_model)
-    return score
-
-
 def _jev_score(**kwargs: Any) -> float:
     """Score a turn via OpenRouter decisions (respan/span-01-lite:free, noul).
 
@@ -967,10 +944,8 @@ class TurnCompletionNudge:
                 )
                 return None
 
-            # Lane ladder: OpenRouter first. The keyless Amos/Scira hop is a
-            # SECOND opt-in (amos_fallback) — never a silent second service:
-            # a user who opted into OpenRouter alone never egresses there.
-            lane = None
+            # Single scorer lane: OpenRouter. Any failure stays fail-open:
+            # no second service, no further egress.
             try:
                 p = _jev_score(
                     user_request=clip_user_request(user_request),
@@ -980,33 +955,14 @@ class TurnCompletionNudge:
                     scorer_model=config["scorer_model"],
                     timeout_s=config["timeout_s"],
                 )
-                lane = "lane_openrouter"
             except Exception:
-                if not config["amos_fallback"]:
-                    _METRICS.record("lane_failed")
-                    logger.warning(
-                        "turn-completion-nudge: OpenRouter lane failed and amos_fallback is not "
-                        "enabled; no further egress (fail-open). Set amos_fallback: true to "
-                        "allow the keyless Amos/Scira hop."
-                    )
-                    return None
-                try:
-                    p = _amos_score(
-                        user_request=clip_user_request(user_request),
-                        final_message=clip_final_message(final_text),
-                        tool_call_count=count_tool_calls(kwargs),
-                        any_write_edit_bash=any_write_edit_bash(kwargs),
-                        amos_model=config["amos_model"],
-                        timeout_s=config["timeout_s"],
-                        amos_base_url=config["amos_base_url"],
-                    )
-                    lane = "lane_amos"
-                except Exception:
-                    _METRICS.record("lane_failed")
-                    logger.warning(
-                        "turn-completion-nudge: all scorer lanes failed (fail-open)"
-                    )
-                    return None
+                _METRICS.record("lane_failed")
+                logger.warning(
+                    "turn-completion-nudge: OpenRouter lane failed; "
+                    "no further egress (fail-open)"
+                )
+                return None
+            lane = "lane_openrouter"
             _METRICS.record(lane)
             _METRICS.record_score(p)
             logger.info(
@@ -1124,7 +1080,6 @@ def _status_cli(args):
         "send_turn_text": False,
         "threshold": _DEFAULT_THRESHOLD,
         "scorer_model": _DEFAULT_SCORER_MODEL,
-        "amos_model": _DEFAULT_AMOS_MODEL,
         "timeout_s": _DEFAULT_TIMEOUT_S,
     }
     proc_snap = _METRICS.snapshot()
@@ -1137,7 +1092,6 @@ def _status_cli(args):
         "opted_in": bool(cfg.get("send_turn_text", False)),
         "threshold": cfg.get("threshold", _DEFAULT_THRESHOLD),
         "scorer_model": cfg.get("scorer_model"),
-        "amos_model": cfg.get("amos_model"),
         "timeout_s": cfg.get("timeout_s"),
         "last_scores": list(proc_snap.get("recent_scores", [])),
         "last_scores_scope": "process_local",
@@ -1158,7 +1112,6 @@ def _status_cli(args):
         print(f"  opted_in (send_turn_text): {out['opted_in']}")
         print(f"  threshold: {out['threshold']}")
         print(f"  scorer_model: {out['scorer_model']}")
-        print(f"  amos_model: {out['amos_model']}")
         print(f"  timeout_s: {out['timeout_s']}")
         print(f"  last_scores (process-local): {out['last_scores']}")
         print(f"  buckets: {out['buckets']}")
@@ -1190,7 +1143,6 @@ def register(ctx: Any) -> None:
                 "send_turn_text": False,
                 "threshold": _DEFAULT_THRESHOLD,
                 "scorer_model": _DEFAULT_SCORER_MODEL,
-                "amos_model": _DEFAULT_AMOS_MODEL,
                 "timeout_s": _DEFAULT_TIMEOUT_S,
             })
         # CLI status subcommand: hermes turn-completion-nudge status

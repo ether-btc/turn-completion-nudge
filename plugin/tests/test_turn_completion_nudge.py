@@ -4,6 +4,7 @@ import logging
 import os
 import threading
 import urllib.error
+import urllib.parse
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -14,7 +15,6 @@ from src.turn_completion_nudge import (
     JevScoreError,
     Metrics,
     TurnCompletionNudge,
-    _amos_score,
     _jev_score,
     _noul_body,
     _post_json,
@@ -299,27 +299,6 @@ def test_jev_score_missing_noul(monkeypatch):
             _jev_score()
 
 
-# ---------- Amos lane (mocked HTTP) ----------
-
-def test_amos_score_happy_path(monkeypatch):
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    with patch(f"{MODULE}._OPENER.open") as mock_urlopen:
-        mock_urlopen.return_value = _mock_response({"answers": {"q1": {"noul": 0.66}}})
-        score = _amos_score("req", "final", 0, False, "medium", 4)
-        assert score == 0.66
-        _, kwargs = mock_urlopen.call_args
-        assert kwargs.get("timeout") == 4
-        req = mock_urlopen.call_args[0][0]
-        assert req.full_url == "https://api.amos.scira.ai/v1/systemone"
-
-
-def test_amos_score_failure(monkeypatch):
-    with patch(f"{MODULE}._OPENER.open") as mock_urlopen:
-        mock_urlopen.side_effect = urllib.error.URLError("down")
-        with pytest.raises(JevScoreError):
-            _amos_score("req", "final", 0, False, "medium", 4)
-
-
 # ---------- Metrics ----------
 
 def test_metrics_invariant_all_buckets():
@@ -335,11 +314,11 @@ def test_metrics_invariant_all_buckets():
 
 def test_metrics_lane_bucket_invariant():
     m = Metrics()
-    for bucket in ("dormant", "lane_openrouter", "lane_amos", "lane_failed"):
+    for bucket in ("dormant", "lane_openrouter", "lane_failed"):
         m.record(bucket)
     assert check_metrics_invariant(m) is True
     snap = m.snapshot()
-    assert snap["metric_events"] == 4
+    assert snap["metric_events"] == 3
     assert snap["total_calls"] == 0
     assert snap["invariant_ok"] is True
 
@@ -387,24 +366,6 @@ def test_on_post_llm_call_no_nudge():
         )
     assert injected == []
     assert mod._METRICS.snapshot()["buckets"]["no_nudge"] == 1
-
-
-def test_on_post_llm_call_scoring_exception_fail_open():
-    import src.turn_completion_nudge as mod
-
-    ctx, injected = _make_ctx()
-    with patch(f"{MODULE}._jev_score", side_effect=RuntimeError("boom")), \
-         patch(f"{MODULE}._amos_score", side_effect=JevScoreError("amos down")):
-        result = _call(
-            ctx,
-            tier="full",
-            final_message="I will do next step",
-            user_request="do task",
-            config={"send_turn_text": True, "enabled": True, "amos_fallback": True},
-        )
-    assert result is None
-    assert injected == []
-    assert mod._METRICS.snapshot()["buckets"]["lane_failed"] == 1
 
 
 def test_on_post_llm_call_inject_false_records_no_nudge():
@@ -488,7 +449,7 @@ def test_dormant_when_send_turn_text_false():
     import src.turn_completion_nudge as mod
 
     ctx, injected = _make_ctx()
-    with patch(f"{MODULE}._jev_score") as m_or, patch(f"{MODULE}._amos_score") as m_am:
+    with patch(f"{MODULE}._jev_score") as m_or:
         _call(
             ctx,
             tier="full",
@@ -498,7 +459,6 @@ def test_dormant_when_send_turn_text_false():
         )
     assert mod._METRICS.snapshot()["buckets"]["dormant"] == 1
     m_or.assert_not_called()
-    m_am.assert_not_called()
     assert injected == []
 
 
@@ -528,59 +488,6 @@ def test_openrouter_score_logs_served_model(monkeypatch):
         score = mod._openrouter_score("req", "final", 0, False, "custom/model:free", 4)
         assert score == 0.42
         assert mod._SERVED_MODEL == "custom/model:free"
-
-
-def test_lane_amos_fallback_on_openrouter_error():
-    import src.turn_completion_nudge as mod
-
-    ctx, injected = _make_ctx()
-    with patch(f"{MODULE}._jev_score", side_effect=JevScoreError("no key")), \
-         patch(f"{MODULE}._amos_score", return_value=0.3) as m_am:
-        _call(
-            ctx,
-            tier="full",
-            final_message="I will do next step",
-            user_request="do task",
-            config={"send_turn_text": True, "enabled": True, "amos_fallback": True},  # explicit second opt-in
-        )
-    assert mod._METRICS.snapshot()["buckets"]["lane_amos"] == 1
-    m_am.assert_called_once()
-    assert injected == []
-
-
-def test_lane_amos_fallback_on_missing_key():
-    import src.turn_completion_nudge as mod
-
-    ctx, injected = _make_ctx()
-    with patch(f"{MODULE}._jev_score", side_effect=JevScoreError("missing OPENROUTER_API_KEY")), \
-         patch(f"{MODULE}._amos_score", return_value=0.4) as m_am:
-        _call(
-            ctx,
-            tier="full",
-            final_message="I will do next step",
-            user_request="do task",
-            config={"send_turn_text": True, "enabled": True, "amos_fallback": True},
-        )
-    assert mod._METRICS.snapshot()["buckets"]["lane_amos"] == 1
-    m_am.assert_called_once()
-
-
-def test_lane_failed_on_both_fail():
-    import src.turn_completion_nudge as mod
-
-    ctx, injected = _make_ctx()
-    with patch(f"{MODULE}._jev_score", side_effect=JevScoreError("or down")), \
-         patch(f"{MODULE}._amos_score", side_effect=JevScoreError("amos down")):
-        result = _call(
-            ctx,
-            tier="full",
-            final_message="I will do next step",
-            user_request="do task",
-            config={"send_turn_text": True, "enabled": True},
-        )
-    assert result is None
-    assert injected == []
-    assert mod._METRICS.snapshot()["buckets"]["lane_failed"] == 1
 
 
 def test_config_live_read_send_turn_text_toggle():
@@ -722,7 +629,6 @@ def test_status_cli_output(capsys):
             "send_turn_text": True,
             "threshold": 0.2,
             "scorer_model": "m:free",
-            "amos_model": "medium",
             "timeout_s": 4,
         }
     )
@@ -750,7 +656,6 @@ def test_status_cli_json_fields_and_scopes(capsys):
             "send_turn_text": False,
             "threshold": 0.2,
             "scorer_model": "m:free",
-            "amos_model": "medium",
             "timeout_s": 4,
         }
     )
@@ -817,24 +722,6 @@ def test_openrouter_real_key_no_warning_proceeds(monkeypatch, caplog):
     assert not any("OPENROUTER_API_KEY" in r.getMessage() for r in caplog.records)
 
 
-def test_lane_amos_fallback_on_placeholder_key(monkeypatch):
-    import src.turn_completion_nudge as mod
-
-    monkeypatch.setenv("OPENROUTER_API_KEY", "REPLACE_WITH_KEY")
-    mod._PLACEHOLDER_KEY_WARNED = False
-    ctx, injected = _make_ctx()
-    with patch(f"{MODULE}._amos_score", return_value=0.3) as m_am:
-        _call(
-            ctx,
-            tier="full",
-            final_message="I will do next step",
-            user_request="do task",
-            config={"send_turn_text": True, "enabled": True, "amos_fallback": True},
-        )
-    assert mod._METRICS.snapshot()["buckets"]["lane_amos"] == 1
-    m_am.assert_called_once()
-
-
 def test_production_default_absent_key_dormant(monkeypatch):
     """Default install semantics: absent send_turn_text -> dormant, no scorer, no egress.
 
@@ -844,7 +731,7 @@ def test_production_default_absent_key_dormant(monkeypatch):
     """
     import src.turn_completion_nudge as mod
     ctx, injected = _make_ctx()
-    with patch(f"{MODULE}._jev_score") as m_or, patch(f"{MODULE}._amos_score") as m_am:
+    with patch(f"{MODULE}._jev_score") as m_or:
         _call(
             ctx,
             tier="full",
@@ -853,7 +740,6 @@ def test_production_default_absent_key_dormant(monkeypatch):
         )
     assert mod._METRICS.snapshot()["buckets"]["dormant"] == 1
     m_or.assert_not_called()
-    m_am.assert_not_called()
     assert injected == []
 
 
@@ -862,7 +748,7 @@ def test_string_false_send_turn_text_dormant():
     import src.turn_completion_nudge as mod
 
     ctx, injected = _make_ctx()
-    with patch(f"{MODULE}._jev_score") as m_or, patch(f"{MODULE}._amos_score") as m_am:
+    with patch(f"{MODULE}._jev_score") as m_or:
         _call(
             ctx,
             tier="full",
@@ -872,54 +758,73 @@ def test_string_false_send_turn_text_dormant():
         )
     assert mod._METRICS.snapshot()["buckets"]["dormant"] == 1
     m_or.assert_not_called()
-    m_am.assert_not_called()
     assert injected == []
 
 
-# ---------- upstream 2026-11-10 review round: amos_fallback opt-in + nudge cap + secret scope ----------
+# ---------- single-lane egress contract ----------
 
-def test_amos_fallback_defaults_off_lane_failed():
-    """OpenRouter failure without optsk-in must NOT silently egress to Amos/Scira."""
+
+def _record_hosts(monkeypatch):
+    """Patch the module opener and urllib.request.urlopen to record every HTTP
+    attempt host and make every attempt fail; no real egress is possible."""
     import src.turn_completion_nudge as mod
 
+    attempts = []
+
+    def _record(req, *args, **kwargs):
+        url = getattr(req, "full_url", None) or str(req)
+        attempts.append(urllib.parse.urlparse(url).hostname)
+        raise urllib.error.URLError("boom")
+
+    monkeypatch.setattr(mod._OPENER, "open", _record)
+    monkeypatch.setattr(mod.urllib.request, "urlopen", _record)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-liveabc123")
+    return attempts
+
+
+def test_openrouter_failure_one_attempt_no_other_host_lane_failed(monkeypatch):
+    """OpenRouter failure -> exactly one attempt to openrouter.ai, no other host
+    (the retired Amos/Scira fallback is gone), lane_failed recorded, None returned."""
+    import src.turn_completion_nudge as mod
+
+    attempts = _record_hosts(monkeypatch)
     ctx, injected = _make_ctx()
-    with patch(f"{MODULE}._jev_score", side_effect=JevScoreError("no key")), \
-         patch(f"{MODULE}._amos_score") as m_am:
-        result = _call(
-            ctx,
-            tier="full",
-            final_message="I will do next step",
-            user_request="do task",
-            config={"send_turn_text": True, "enabled": True},
-        )
+    result = _call(
+        ctx,
+        tier="full",
+        final_message="I will do next step",
+        user_request="do task",
+        config={"send_turn_text": True, "enabled": True},
+    )
     assert result is None
+    assert attempts == ["openrouter.ai"]
     assert mod._METRICS.snapshot()["buckets"]["lane_failed"] == 1
-    m_am.assert_not_called()
     assert injected == []
 
 
-def test_lane_config_amos_keys():
-    """amos_fallback defaults false; string 'false' stays false; base URL default + override."""
+def test_legacy_amos_config_keys_ignored_no_egress(monkeypatch):
+    """An old config that still carries amos_* keys is ignored: no request to any
+    host other than openrouter.ai, no error."""
     import src.turn_completion_nudge as mod
 
-    defaults = mod._read_lane_config(None, {})
-    assert defaults["amos_fallback"] is False
-    assert defaults["amos_base_url"] == "https://api.amos.scira.ai/v1/systemone"
-    strict_false = mod._read_lane_config(None, {"config": {"amos_fallback": "false"}})
-    assert strict_false["amos_fallback"] is False
-    on = mod._read_lane_config(None, {"config": {"amos_fallback": True, "amos_base_url": "http://127.0.0.1:9/v1/systemone"}})
-    assert on["amos_fallback"] is True
-    assert on["amos_base_url"] == "http://127.0.0.1:9/v1/systemone"
-
-
-def test_amos_score_uses_config_base_url():
-    """The amos lane POSTs to the amos_base_url passed by config, not a frozen env constant."""
-    import src.turn_completion_nudge as mod
-
-    with patch(f"{MODULE}._post_json", return_value={"answers": {"q1": {"noul": 0.6}}}) as m_post:
-        score = mod._amos_score("req", "final", 0, False, "medium", 1, amos_base_url="http://127.0.0.1:9/v1/systemone")
-    assert score == 0.6
-    assert m_post.call_args[0][0] == "http://127.0.0.1:9/v1/systemone"
+    attempts = _record_hosts(monkeypatch)
+    ctx, injected = _make_ctx()
+    result = _call(
+        ctx,
+        tier="full",
+        final_message="I will do next step",
+        user_request="do task",
+        config={
+            "amos_fallback": True,
+            "amos_base_url": "http://127.0.0.1:9/x",
+            "send_turn_text": True,
+            "enabled": True,
+        },
+    )
+    assert result is None
+    assert set(attempts) <= {"openrouter.ai"}
+    assert mod._METRICS.snapshot()["buckets"]["lane_failed"] == 1
+    assert injected == []
 
 
 def test_read_openrouter_key_env_fallback(monkeypatch):
@@ -1192,10 +1097,10 @@ def test_hook_call_accounting_success_skip_dormant_lane_failed_outer_error():
         _call(ctx3, **_hook_kwargs(config={"send_turn_text": False, "enabled": True}))
     mock_score.assert_not_called()
 
-    # lane failure path (OpenRouter fails, no amos fallback)
+    # lane failure path (OpenRouter fails, single lane)
     ctx4, _ = _make_ctx()
     with patch(f"{MODULE}._jev_score", side_effect=JevScoreError("boom")):
-        _call(ctx4, **_hook_kwargs(config={"send_turn_text": True, "enabled": True, "amos_fallback": False}))
+        _call(ctx4, **_hook_kwargs(config={"send_turn_text": True, "enabled": True}))
 
     # outer error path: force an unexpected exception inside hook after counting.
     ctx5, _ = _make_ctx()

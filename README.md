@@ -5,7 +5,7 @@ Hermes plugin: nudges the agent to continue when a turn ends prematurely (planni
 ## Badges
 
 [![Build](https://img.shields.io/badge/build-passing-brightgreen.svg)](https://github.com/ether-btc/turn-completion-nudge/actions)
-[![Version](https://img.shields.io/badge/version-0.3.5-blue.svg)](https://github.com/ether-btc/turn-completion-nudge/releases/tag/v0.3.5)
+[![Version](https://img.shields.io/badge/version-0.3.6-blue.svg)](https://github.com/ether-btc/turn-completion-nudge/releases/tag/v0.3.6)
 [![Hermes](https://img.shields.io/badge/hermes-%3E=0.21.3-blue.svg)](https://github.com/NousResearch/hermes-agent)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
@@ -15,7 +15,7 @@ A standalone Hermes plugin (`kind: standalone`, `requires_hermes: >=0.21.3`) tha
 
 - Hooks: `post_llm_call` (fail-open — scoring or network problems never block a turn)
 - Commands: `hermes turn-completion-nudge status` (persisted counters readable from a separate process: enabled/opted-in/threshold/bucket counts, `total_calls` hook-invocation count with scope/epoch, `metric_events`/`legacy_metric_events`, source/last_updated; `last_scores` and lane config are process-local observability)
-- Scorer lane ladder: OpenRouter decisions lane first (`scorer_model`, key from `OPENROUTER_API_KEY`); the keyless Amos systemone fallback is a **separate opt-in** (`amos_fallback`, default off — OpenRouter failure without it records `lane_failed` and stops, no second third-party egress); buckets `lane_openrouter` / `lane_amos` / `lane_failed` / `dormant`; served model logged per call
+- Scorer lane: OpenRouter decisions lane only (`scorer_model`, key from `OPENROUTER_API_KEY`); an OpenRouter failure records `lane_failed` and stops, no further egress (fail-open); buckets `lane_openrouter` / `lane_failed` / `dormant`; served model logged per call
 - Privacy: `send_turn_text` defaults to false — dormant by default, no scoring calls, no egress
 - Nudge hygiene: bounded per-turn guard (cap 1024, drop-oldest) plus a consecutive-nudge cap of 2 (nudge-driven turns are recognized by the injected text and the chain stops after two hops)
 - Resource hygiene: bounded per-turn guard (cap 1024, drop-oldest), persisted counter snapshot inside the plugin directory (`state/metrics.json`), zero writes outside the plugin directory
@@ -52,9 +52,6 @@ Config schema (settings form, read live per call via `ctx.get_config`):
 | `threshold` | float | 0.2 | Score below this triggers a continuation nudge. Valid: finite number in `[0, 1]`; invalid/NaN/out-of-range values warn and fall back to `0.2` (no silent clamping) |
 | `timeout_s` | int | 4 | Per-hop scorer timeout in seconds. Valid: positive integer (`>0`); invalid/zero/negative/bool/non-integral values warn and fall back to `4` |
 | `scorer_model` | str | `respan/span-01-lite-20260925:free` | OpenRouter decisions model; models can be delisted (rot) — pin or monitor |
-| `amos_model` | str | `medium` | Keyless Amos systemone fallback model, used ONLY when `amos_fallback` is true (server may serve smaller — log the served id) |
-| `amos_fallback` | bool | false | Second opt-in: allow the keyless Amos/Scira systemone hop on OpenRouter missing key / failure / timeout. Off by default — no second third-party service without an explicit yes |
-| `amos_base_url` | str | `https://api.amos.scira.ai/v1/systemone` | Amos systemone endpoint override (non-secret config) |
 
 ## On-off switch
 
@@ -74,7 +71,7 @@ Config schema (settings form, read live per call via `ctx.get_config`):
 | Symptom | Check |
 | --- | --- |
 | No nudge despite incomplete turns | `hermes turn-completion-nudge status`: counters (`total_calls` hook-invocation scope/epoch, `metric_events`, buckets, source/last_updated) are persisted across processes; `last_scores` and lane config are process-local observability |
-| OpenRouter lane silent | `hermes logs` — an empty or placeholder `OPENROUTER_API_KEY` warns exactly once; with `amos_fallback: false` (default) no further egress happens |
+| OpenRouter lane silent | `hermes logs` — an empty or placeholder `OPENROUTER_API_KEY` warns exactly once; no further egress happens |
 | All scorer lanes failed | `lane_failed` bucket increments; the hook returns `None` (fail-open, the turn continues) |
 | Debug | `HERMES_*_DEBUG` flags plus `hermes logs`; each scored call logs its lane, score, and served model |
 
@@ -88,4 +85,4 @@ Config schema (settings form, read live per call via `ctx.get_config`):
 
 MIT (SPDX: MIT). Copyright (c) 2026 ether-btc. See LICENSE.
 
-Privacy disclosure: turn-completion-nudge never shares your turn text by default. `send_turn_text` is `false` by default, so the plugin runs dormant — one INFO line per enable session explains why, no scoring calls are made, and no egress occurs. When opted in, each scoring call sends exactly one clipped payload (~1200-char user request + ~1500-char assistant message) to the configured scorer endpoint; vendors may retain requests. The keyless Amos/Scira fallback is its own opt-in (`amos_fallback`, default false): opting into OpenRouter alone never sends anything to a second third-party service. The OpenRouter key is read via the Hermes secret scope and its answer is used as-is: a multi-profile refusal is never bypassed via an env re-read (that would bill the launch profile's key for this profile's traffic). The declared `OPENROUTER_API_KEY` environment variable is read only on Hermes builds without the secret scope — never from `.env` files.
+Privacy disclosure: turn-completion-nudge never shares your turn text by default. `send_turn_text` is `false` by default, so the plugin runs dormant — one INFO line per enable session explains why, no scoring calls are made, and no egress occurs. When opted in, each scoring call sends exactly one clipped payload (~1200-char user request + ~1500-char assistant message) to OpenRouter — the only service that receives turn text; vendors may retain requests. The OpenRouter key is read via the Hermes secret scope and its answer is used as-is: a multi-profile refusal is never bypassed via an env re-read (that would bill the launch profile's key for this profile's traffic). The declared `OPENROUTER_API_KEY` environment variable is read only on Hermes builds without the secret scope — never from `.env` files.
